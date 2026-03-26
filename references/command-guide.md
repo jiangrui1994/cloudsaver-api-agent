@@ -108,6 +108,11 @@ node .codex/skills/cloudsaver-api-agent/scripts/cloudsaver-api.mjs folders-brows
 Display `folderView[]` to user:
 
 - `index`, `folderName`, `itemType`, `cloudType`, `cloudTypeLabel`, `cid`
+- Prompt template must include:
+- `进入 <编号>`（继续浏览）
+- `选择 <编号>`（选该目录）
+- `选择当前目录`
+- `返回上一级`
 
 Back to parent:
 
@@ -153,6 +158,17 @@ node .codex/skills/cloudsaver-api-agent/scripts/cloudsaver-api.mjs share-browse 
 Display `itemView[]` to user:
 
 - `index`, `resourceName`, `fileName`, `folderName`, `itemType`, `cloudType`, `cloudTypeLabel`, `isFolder`, `fileId`
+- Prompt template must include:
+- `进入 <编号>`（仅目录可进入）
+- `选择 <编号>`（选文件/文件夹）
+- `返回上一级`
+
+Recommended default interaction after candidate selection:
+
+- First show share root list (`share-browse --action init`)
+- Then show expanded folder tree under current share link (for quick folder picking)
+- Tell user both modes are available:
+- `可在根目录列表中输入进入/选择，也可在目录树中直接选目标目录`
 
 Select exact files/folders in current share directory:
 
@@ -187,6 +203,13 @@ List enabled after-save plugins for current cloud:
 node .codex/skills/cloudsaver-api-agent/scripts/cloudsaver-api.mjs list-push-plugins
 ```
 
+Required interaction when plugin list is not empty:
+
+- Show plugin list first (index + id + name + description + cloud type)
+- Ask user to choose execution mode: `仅转存` or `转存并推送`
+- If user chooses push, require plugin index selection
+- Do not skip this question
+
 Save and push:
 
 ```bash
@@ -195,6 +218,19 @@ node .codex/skills/cloudsaver-api-agent/scripts/cloudsaver-api.mjs save-and-push
   --folder-id "123456" \
   --push-plugin-id 1
 ```
+
+Post-save push (reuse previous transfer context only):
+
+```bash
+node .codex/skills/cloudsaver-api-agent/scripts/cloudsaver-api.mjs push-last-transfer \
+  --push-plugin-id 1
+```
+
+Hard constraints for post-save push:
+
+- Must reuse previous transfer context (`shareCode/shareUrl/selectedItems/folderId/folderPath`).
+- Must not run search/share-select/folder-select again in push step.
+- Must not pass a plugin id outside `list-push-plugins` result for current cloud.
 
 Notes:
 

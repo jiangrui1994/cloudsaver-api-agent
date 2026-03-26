@@ -111,6 +111,13 @@ node .codex/skills/cloudsaver-api-agent/scripts/cloudsaver-api.mjs save-and-push
   --push-plugin-id "${plugin_id}"
 ```
 
+### `cloudsaver_push_last_transfer`
+
+```bash
+node .codex/skills/cloudsaver-api-agent/scripts/cloudsaver-api.mjs push-last-transfer \
+  --push-plugin-id "${plugin_id}"
+```
+
 ## Runtime Contract
 
 - Input: plain parameters from agent planner.
@@ -145,6 +152,13 @@ Required visible markers for each option:
 - Item type (`itemType`: `file` or `folder`)
 - Cloud drive type (`cloudType` + `cloudTypeLabel`)
 
+Directory-operation hint must always be explicit:
+
+- `进入 <编号>` (open child directory)
+- `选择 <编号>` (select current item)
+- `选择当前目录` (save-folder scene)
+- `返回上一级`
+
 ## Suggested Agent Flow
 
 1. Parse user search text into main keyword (for search) and optional cloud keyword (`quark/115/123/tianyi`).
@@ -153,11 +167,25 @@ Required visible markers for each option:
 4. If user specified cloud keyword, keep only matching cloud results.
 5. Show numbered candidate list (`candidateIndex`, `resourceName`, `cloudTypeLabel`, `link`).
 6. User picks candidate -> `cloudsaver_select_search_link`.
-7. Ask branch: direct transfer current resource, or browse sub-directory and select exact items (`cloudsaver_browse_share` + `cloudsaver_select_share_items`).
-8. Save folder browse (`cloudsaver_browse_folders`) with open/back until folder confirmed.
-9. If this cloud has no default folder, ask whether to set current folder as default (`cloudsaver_set_default_folder`).
-10. Push decision: list plugins (`cloudsaver_list_push_plugins`); if plugins exist ask transfer-only vs transfer+push; if no plugin use transfer-only.
-11. Execute: transfer-only -> `cloudsaver_transfer` / `cloudsaver_transfer_direct`; transfer+push -> `cloudsaver_save_and_push`.
+7. Default enter resource browse mode first:
+- show root list (`cloudsaver_browse_share --action init`)
+- show full directory tree under current share link (folders view)
+- prompt with `进入 <编号>` / `选择 <编号>` / `返回上一级`
+8. If user explicitly requests direct transfer, skip step 7.
+9. Save folder browse (`cloudsaver_browse_folders`) with open/back until folder confirmed.
+10. Save-folder prompt must include `进入 <编号>` / `选择 <编号>` / `选择当前目录` / `返回上一级`.
+11. If this cloud has no default folder, ask whether to set current folder as default (`cloudsaver_set_default_folder`).
+12. Push decision:
+- always run `cloudsaver_list_push_plugins` after save folder is confirmed
+- if plugins exist:
+  - show numbered plugin list first
+  - ask `仅转存` vs `转存并推送`
+  - if push chosen, require plugin index selection from shown list
+- if no plugin, use transfer-only
+13. Execute transfer:
+- transfer-only -> `cloudsaver_transfer` / `cloudsaver_transfer_direct`
+- transfer+push in one step -> `cloudsaver_save_and_push`
+- transfer first, push after confirmation -> `cloudsaver_push_last_transfer` (must reuse previous transfer context, do not re-search/reselect)
 
 ## Permission Notes
 

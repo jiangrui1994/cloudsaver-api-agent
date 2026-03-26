@@ -169,6 +169,10 @@ node .codex/skills/cloudsaver-api-agent/scripts/cloudsaver-api.mjs save-and-push
   --use-share-selection \
   --folder-id "<folder_id>" \
   --push-plugin-id 1
+
+# after transfer/save is completed, push only (must reuse last transfer context)
+node .codex/skills/cloudsaver-api-agent/scripts/cloudsaver-api.mjs push-last-transfer \
+  --push-plugin-id 1
 ```
 
 ### 9) Validate search results (default-on)
@@ -194,6 +198,7 @@ node .codex/skills/cloudsaver-api-agent/scripts/cloudsaver-api.mjs validate-sear
 - `share-select` + `--use-share-selection` lets transfer use chosen files directly without refetch
 - `--direct` no longer falls back to root; it requires preconfigured default folder
 - `list-push-plugins` only returns enabled `operationType=2` plugins matching current cloud type
+- `push-last-transfer` reuses previous transfer context (`shareCode/shareUrl/selectedItems/folderId/folderPath`) and forbids cloud switch
 - Search/folder/share outputs include readable view models with labels:
   - `resourceView` / `candidateView` (search)
   - `folderView` (save folder browse)
@@ -208,22 +213,43 @@ When presenting options to user, always prefer `*View` fields over raw `data`:
 - Folder options: show `index + folderName + cloudTypeLabel + itemType`
 - Share item options: show `index + resourceName(fileName/folderName) + itemType + cloudTypeLabel`
 - Selected items confirmation: show `selectedView` only
-- Each list prompt must include: `可输入编号选择，或输入“返回上一级”`
+- Each list prompt must include all actions:
+  - `进入 <编号>`（进入该目录）
+  - `选择 <编号>`（选择该目录/文件）
+  - `选择当前目录`（仅目录选择场景）
+  - `返回上一级`
 
 Goal: user can quickly identify **resource name / folder name / cloud drive type** at every step.
+
+## Directory Interaction Prompt Template (Required)
+
+When showing a directory list, always append an operation hint block like:
+
+`可输入：进入 <编号> / 选择 <编号> / 选择当前目录 / 返回上一级`
+
+Do not provide only “输入编号选择” without “进入/选择” distinction.
 
 ## Candidate Selection Rule (Required)
 
 When user selects candidate index:
 
-- Ask exactly one branch question:
-  - `直接转存当前资源` or `进入子目录选择具体文件`
-- If user chooses browse mode, show `share-browse` current layer list immediately.
-- If user chooses direct mode, continue to save-folder selection.
+- Default behavior: enter browse mode first (unless user explicitly says direct transfer).
+- Immediately show two views:
+  - current root directory list (`share-browse --action init`)
+  - full folder tree under this share link (for quick pick)
+- Resource-side operation hint must include:
+  - `进入 <编号>`（进入子目录）
+  - `选择 <编号>`（选择该文件/文件夹作为转存资源）
+  - `返回上一级`
+- Also tell user:
+  - can choose from current root list
+  - can choose from expanded directory tree directly
+- If user explicitly chooses direct mode, continue to save-folder selection.
 
 ## Save Folder Rule (Required)
 
 - Save folder selection must support level-by-level open/back.
+- Save-folder root layer uses same action style as resource side: `进入 <编号>` / `选择 <编号>` / `选择当前目录` / `返回上一级`.
 - Once folder is confirmed, if current cloud has no default folder, ask:
   - `是否将该目录设为当前网盘的默认转存目录？`
 
@@ -233,10 +259,24 @@ After save folder is ready:
 
 1. Run `list-push-plugins` for current cloud.
 2. If list has entries:
-   - Ask user: `仅转存` or `转存并推送`
-   - If push selected, show numbered plugin list and let user choose one.
+   - Must show numbered plugin list first (id + name + description + cloudType).
+   - Must ask user: `仅转存` or `转存并推送`.
+   - If user chooses push, user must select one plugin from the shown list.
+   - Do not auto-pick plugin.
 3. If no entries:
    - execute transfer only and explicitly state no available plugin for this cloud.
+4. If user chooses push after transfer is done:
+   - Must call `push-last-transfer` and pass only chosen plugin id.
+   - Must reuse last transfer context parameters from session (`shareCode/shareUrl/selectedItems/folderId/folderPath`).
+   - Do not re-search, do not re-select share items, do not re-select save folder.
+   - Do not construct push payload from temporary chat text when session context exists.
+
+## Push Prompt Template (Required)
+
+When plugins are available, use this two-step prompt:
+
+1. `检测到当前网盘有可用推送插件，先选择执行方式：仅转存 / 转存并推送`
+2. (if user chooses push) `请选择推送插件编号`
 
 ## Constraints
 

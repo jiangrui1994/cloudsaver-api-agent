@@ -67,6 +67,7 @@ Commands:
   transfer                                Save share to selected folder
   save                                    Alias of transfer
   save-and-push                           Save then trigger plugin push
+  push-last-transfer                      Push using last transfer context (no re-save)
   help                                    Show this help
 
 Global options:
@@ -101,7 +102,7 @@ Folder/Share browse options:
 Search context options:
   --candidate-index <n>         select-search-link index from search-links
 
-Push options (save-and-push or transfer with --push-plugin-id):
+Push options (save-and-push / push-last-transfer / transfer with --push-plugin-id):
   --push-plugin-id <id>
   --push-params-json <json>
   --resource-title <text>
@@ -1445,12 +1446,13 @@ const buildShareUrlStr = (cloudLinks) => {
 const buildPushBuiltInParams = ({
   args,
   session,
+  resourceContextOverride,
   shareInput,
   selectedItems,
   folderTarget,
   saveResponse,
 }) => {
-  const resourceContext = session?.currentResourceContext || {};
+  const resourceContext = resourceContextOverride || session?.currentResourceContext || {};
   const inputCloudLinks = parseJsonArrayOption(
     args["resource-cloud-links-json"],
     "resource-cloud-links-json"
@@ -1479,6 +1481,21 @@ const buildPushBuiltInParams = ({
     saveMessage: asString(saveResponse?.message || ""),
     ...customPushParams,
   };
+};
+
+const formatSelectedView = (items, cloud, indexes = []) => {
+  const list = Array.isArray(items) ? items : [];
+  return list.map((item, idx) => ({
+    index: indexes[idx] ?? idx,
+    resourceName: asString(item?.fileName),
+    fileName: asString(item?.fileName),
+    folderName: item?.isFolder ? asString(item?.fileName) : "",
+    itemType: item?.isFolder ? "folder" : "file",
+    cloudType: cloud,
+    cloudTypeLabel: toCloudTypeLabel(cloud),
+    fileId: asString(item?.fileId),
+    isFolder: Boolean(item?.isFolder),
+  }));
 };
 
 const normalizePluginConfig = (plugin) => {
@@ -1510,6 +1527,45 @@ const getEnabledPushPluginsForCloud = (plugins, cloud) => {
     });
 };
 
+const toPushPluginView = (plugins = []) => {
+  return (Array.isArray(plugins) ? plugins : []).map((item) => ({
+    id: item.id,
+    name: item.name,
+    description: item.description,
+    cloudType: item.cloudType,
+    cloudTypeLabel: toCloudTypeLabel(item.cloudType),
+  }));
+};
+
+const resolvePushPluginSelection = async (client, cloud, pushPluginIdRaw, commandName) => {
+  const pluginListResponse = await client.listPlugins();
+  const cloudPlugins = getEnabledPushPluginsForCloud(pluginListResponse?.data, cloud);
+  const availablePlugins = toPushPluginView(cloudPlugins);
+
+  const pushPluginId = Number(pushPluginIdRaw);
+  if (!Number.isInteger(pushPluginId) || pushPluginId <= 0) {
+    throw new CliError(`${commandName} 需要合法 --push-plugin-id`, {
+      cloudType: cloud,
+      availablePlugins,
+    });
+  }
+
+  const plugin = cloudPlugins.find((item) => Number(item?.id) === pushPluginId);
+  if (!plugin) {
+    throw new CliError(`${commandName} 的 --push-plugin-id 不在当前网盘可用插件列表中`, {
+      cloudType: cloud,
+      pushPluginId,
+      availablePlugins,
+    });
+  }
+
+  return {
+    pushPluginId,
+    plugin,
+    availablePlugins,
+  };
+};
+
 const runTransferFlow = async (client, args, { withPush = false } = {}) => {
   const session = await client.loadSession();
   const shareInput = resolveShareInputWithSession(args, session);
@@ -1533,6 +1589,7 @@ const runTransferFlow = async (client, args, { withPush = false } = {}) => {
     draft.lastTransfer = {
       cloud: shareInput.cloud,
       shareCode: shareInput.shareCode,
+      receiveCode: shareInput.receiveCode || "",
       shareUrl: shareInput.shareUrl || "",
       folderId: folderTarget.folderId,
       folderPath: folderTarget.folderPath || "",
@@ -1540,27 +1597,31 @@ const runTransferFlow = async (client, args, { withPush = false } = {}) => {
       selectedIndexes: selection.indexes,
       selectedItems: selection.selectedItems,
       pdirFid: selection.pdirFid || "",
+      saveMessage: asString(saveResponse?.message || ""),
+      resourceContext: session?.currentResourceContext || null,
       savedAt: Date.now(),
     };
     return draft;
   });
 
   let pushResponse;
+  let pushPlugin;
   const pushPluginIdRaw = args["push-plugin-id"];
   if (withPush || pushPluginIdRaw !== undefined) {
-    const pushPluginId = Number(pushPluginIdRaw);
-    if (!Number.isInteger(pushPluginId) || pushPluginId <= 0) {
-      const pluginListResponse = await client.listPlugins();
-      const cloudPlugins = getEnabledPushPluginsForCloud(pluginListResponse?.data, shareInput.cloud);
-      throw new CliError("save-and-push 需要合法 --push-plugin-id", {
-        cloudType: shareInput.cloud,
-        availablePlugins: cloudPlugins.map((item) => ({
-          id: item.id,
-          name: item.name,
-          cloudType: item.cloudType,
-        })),
-      });
-    }
+    const pushSelection = await resolvePushPluginSelection(
+      client,
+      shareInput.cloud,
+      pushPluginIdRaw,
+      withPush ? "save-and-push" : "transfer"
+    );
+    const pushPluginId = pushSelection.pushPluginId;
+    pushPlugin = {
+      id: pushSelection.plugin.id,
+      name: pushSelection.plugin.name,
+      description: pushSelection.plugin.description,
+      cloudType: pushSelection.plugin.cloudType,
+      cloudTypeLabel: toCloudTypeLabel(pushSelection.plugin.cloudType),
+    };
 
     const builtInParams = buildPushBuiltInParams({
       args,
@@ -1597,19 +1658,107 @@ const runTransferFlow = async (client, args, { withPush = false } = {}) => {
     },
     selectedIndexes: selection.indexes,
     selectedItems: selection.selectedItems,
-    selectedView: selection.selectedItems.map((item, idx) => ({
-      index: selection.indexes[idx] ?? idx,
-      resourceName: asString(item?.fileName),
-      fileName: asString(item?.fileName),
-      folderName: item?.isFolder ? asString(item?.fileName) : "",
-      itemType: item?.isFolder ? "folder" : "file",
-      cloudType: shareInput.cloud,
-      cloudTypeLabel: toCloudTypeLabel(shareInput.cloud),
-      fileId: asString(item?.fileId),
-      isFolder: Boolean(item?.isFolder),
-    })),
+    selectedView: formatSelectedView(selection.selectedItems, shareInput.cloud, selection.indexes),
     selectionSource: selection.selectionSource,
     saveResponse,
+    pushPlugin,
+    pushResponse,
+  };
+};
+
+const runPushLastTransfer = async (client, args) => {
+  const session = await client.loadSession();
+  const lastTransfer = session?.lastTransfer;
+  if (!lastTransfer || typeof lastTransfer !== "object") {
+    throw new CliError("未找到最近一次转存记录，请先执行 transfer/save");
+  }
+
+  const cloud = normalizeCloudType(lastTransfer.cloud || args.cloud || "quark");
+  if (asOptionalString(args.cloud) && normalizeCloudType(args.cloud) !== cloud) {
+    throw new CliError("push-last-transfer 不允许切换云盘类型，请沿用最近一次转存上下文", {
+      lastTransferCloudType: cloud,
+    });
+  }
+
+  const shareCode = asString(lastTransfer.shareCode);
+  if (!shareCode) {
+    throw new CliError("最近一次转存记录缺少 shareCode，无法执行 push-last-transfer");
+  }
+
+  const selectedItems = Array.isArray(lastTransfer.selectedItems) ? lastTransfer.selectedItems : [];
+  if (selectedItems.length === 0) {
+    throw new CliError("最近一次转存记录缺少已选资源，无法执行 push-last-transfer");
+  }
+
+  const folderId = asString(lastTransfer.folderId);
+  if (!folderId) {
+    throw new CliError("最近一次转存记录缺少目标目录，无法执行 push-last-transfer");
+  }
+
+  const pushSelection = await resolvePushPluginSelection(
+    client,
+    cloud,
+    args["push-plugin-id"],
+    "push-last-transfer"
+  );
+  const pushPluginId = pushSelection.pushPluginId;
+  const pushPlugin = {
+    id: pushSelection.plugin.id,
+    name: pushSelection.plugin.name,
+    description: pushSelection.plugin.description,
+    cloudType: pushSelection.plugin.cloudType,
+    cloudTypeLabel: toCloudTypeLabel(pushSelection.plugin.cloudType),
+  };
+
+  const shareInput = {
+    cloud,
+    shareCode,
+    receiveCode: asOptionalString(lastTransfer.receiveCode),
+    shareUrl: asOptionalString(lastTransfer.shareUrl),
+  };
+  const folderTarget = {
+    folderId,
+    folderPath: asString(lastTransfer.folderPath),
+    direct: Boolean(lastTransfer.direct),
+    source: "last-transfer",
+  };
+  const selectedIndexes = Array.isArray(lastTransfer.selectedIndexes) ? lastTransfer.selectedIndexes : [];
+  const saveResponse = {
+    message: asString(lastTransfer.saveMessage),
+  };
+
+  const builtInParams = buildPushBuiltInParams({
+    args,
+    session,
+    resourceContextOverride: lastTransfer.resourceContext || undefined,
+    shareInput,
+    selectedItems,
+    folderTarget,
+    saveResponse,
+  });
+
+  const pushResponse = await client.runPlugin({
+    id: pushPluginId,
+    builtInParams,
+  });
+
+  return {
+    action: "push-last-transfer",
+    cloudType: cloud,
+    cloudTypeLabel: toCloudTypeLabel(cloud),
+    fromLastTransfer: {
+      shareCode,
+      shareUrl: asString(lastTransfer.shareUrl),
+      folderId,
+      folderPath: asString(lastTransfer.folderPath),
+      direct: Boolean(lastTransfer.direct),
+      pdirFid: asString(lastTransfer.pdirFid),
+      savedAt: Number(lastTransfer.savedAt || 0),
+    },
+    selectedIndexes,
+    selectedItems,
+    selectedView: formatSelectedView(selectedItems, cloud, selectedIndexes),
+    pushPlugin,
     pushResponse,
   };
 };
@@ -2356,6 +2505,12 @@ const main = async () => {
 
     case "save-and-push": {
       const result = await runTransferFlow(client, args, { withPush: true });
+      printJson(result);
+      return;
+    }
+
+    case "push-last-transfer": {
+      const result = await runPushLastTransfer(client, args);
       printJson(result);
       return;
     }
